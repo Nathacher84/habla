@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Habla">
+<title>Habla: práctica de inglés</title>
+<script type="importmap">{"imports":{"@nuancelabs/js-sdk":"https://esm.sh/@nuancelabs/js-sdk@0.44.0"}}</script>
+<style>
+:root{--bg:#eef1f4;--ink:#14212e;--card:#fff;--accent:#0b6e75;--stop:#b3261e;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#10181f;--ink:#e7edf2;--card:#1c2832;--accent:#127f87}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,system-ui,sans-serif;
+  padding:calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom))}
+video{width:100%;aspect-ratio:1;object-fit:cover;border-radius:24px;background:#14212e}
+select,button,input{font:inherit;width:100%;padding:14px;margin-top:10px;border-radius:12px;border:1px solid #8886;background:var(--card);color:var(--ink)}
+button{background:var(--accent);color:#fff;border:0;font-weight:600}
+button.stop{background:var(--stop)}
+#log p{background:var(--card);border-radius:14px;padding:10px 14px;margin:10px 40px 0 0}
+#log p.me{margin:10px 0 0 40px;border-right:4px solid var(--accent)}
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+<audio id="audio" autoplay></audio>
+<p id="status" role="status">Elige un tema y toca Llamar.</p>
+<select id="mode" aria-label="Tema">
+  <option value="chat">Plática casual</option>
+  <option value="interview">Entrevista de trabajo</option>
+  <option value="shop">Explicar un FOT al supervisor</option>
+</select>
+<button id="call">Llamar</button>
+<button id="copy">Copiar transcripción</button>
+<details>
+  <summary>Ajustes</summary>
+  <input id="url" type="url" placeholder="URL del Worker" aria-label="URL del Worker">
+  <input id="pin" type="password" placeholder="Tu PIN" aria-label="Tu PIN">
+</details>
+<div id="log"></div>
+
+<script type="module">
+import { createNuanceConversation } from "@nuancelabs/js-sdk";
+
+const $ = id => document.getElementById(id);
+const say = text => $("status").textContent = text;
+let conversation = null, reply = null;
+const turns = new Map();
+
+for (const id of ["url", "pin"]) {
+  try { $(id).value = localStorage.getItem(id) || ""; } catch {}
+  $(id).onchange = () => { try { localStorage.setItem(id, $(id).value.trim()); } catch {} };
+}
+
+function line(cls) {
+  const p = document.createElement("p");
+  p.className = cls;
+  $("log").append(p);
+  return p;
+}
+
+function reset(message) {
+  conversation = null;
+  $("call").textContent = "Llamar";
+  $("call").classList.remove("stop");
+  say(message);
+}
+
+$("call").onclick = async () => {
+  if (conversation) {
+    const c = conversation;
+    reset("Llamada terminada.");
+    return c.disconnect();
+  }
+  if (!$("url").value || !$("pin").value) return say("Pon la URL y el PIN en Ajustes.");
+
+  const c = conversation = createNuanceConversation({
+    token: async () => {
+      const res = await fetch($("url").value.trim(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: $("pin").value.trim(), mode: $("mode").value })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      return data.token;
+    },
+    mediaDevices: { cameraEnabled: false },
+    maxSessionSeconds: 300
+  });
+
+  c.onChange(event => {
+    if (event.type === "avatar-preparing") say("Preparando (hasta medio minuto)…");
+    if (event.type === "tracks-changed") {
+      c.avatar.videoTrack?.attach($("video"));
+      c.avatar.audioTrack?.attach($("audio"));
+    }
+    if (event.type === "avatar-presented") {
+      say("Conectado. Máximo 5 minutos.");
+      c.sendInterfaceEvent({ type: "response.create", response: { instructions: "Greet the user and start the practice." } });
+    }
+    if (event.type === "session-ended" && conversation === c) reset(event.message || "Llamada terminada.");
+  });
+
+  c.onInterfaceEvent(event => {
+    if (event.type === "session.input_transcript.done") {
+      const p = turns.get(event.replaces_event_id) || line("me");
+      p.textContent = event.transcript ?? event.text ?? "";
+      turns.set(event.event_id, p);
+    }
+    if (event.type === "session.output_transcript.delta") {
+      reply ||= line("them");
+      reply.textContent += event.delta;
+    }
+    if (event.type === "session.output_audio.done") reply = null;
+  });
+
+  $("call").textContent = "Colgar";
+  $("call").classList.add("stop");
+  say("Conectando…");
+  try {
+    await c.connect();
+  } catch (error) {
+    if (conversation === c) reset("No se pudo iniciar: " + error.message);
+  }
+};
+
+$("copy").onclick = async () => {
+  const text = [...$("log").children].map(p => (p.className === "me" ? "Yo: " : "Coach: ") + p.textContent).join("\n");
+  try { await navigator.clipboard.writeText(text); say("Transcripción copiada."); }
+  catch { say("No se pudo copiar."); }
+};
+</script>
+</body>
+</html>
